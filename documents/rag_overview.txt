@@ -1,0 +1,3 @@
+Retrieval-Augmented Generation, or RAG, is a design pattern for building AI applications. It combines three steps: retrieve relevant information from a knowledge base, augment the model's prompt with that information, and generate an answer using a large language model.
+
+RAG reduces hallucinations because the model's answers are grounded in real documents instead of relying only on what it memorized during training. It also allows the assistant to cite its sources.

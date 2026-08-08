@@ -1,0 +1,76 @@
+import json
+import sqlite3
+
+from config import DB_PATH
+
+
+def get_connection() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return sqlite3.connect(DB_PATH)
+
+
+def init_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            content TEXT NOT NULL,
+            embedding TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def clear_chunks() -> None:
+    conn = get_connection()
+    conn.execute("DELETE FROM chunks")
+    conn.commit()
+    conn.execute("VACUUM")
+    conn.close()
+
+
+def insert_chunk(source: str, content: str, embedding: list[float]) -> None:
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO chunks (source, content, embedding) VALUES (?, ?, ?)",
+        (source, content, json.dumps(embedding)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def fetch_all_chunks() -> list[dict]:
+    conn = get_connection()
+    rows = conn.execute("SELECT id, source, content, embedding FROM chunks").fetchall()
+    conn.close()
+    return [
+        {"id": r[0], "source": r[1], "content": r[2], "embedding": json.loads(r[3])}
+        for r in rows
+    ]
+
+
+def count_chunks() -> int:
+    conn = get_connection()
+    n = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    conn.close()
+    return n
+
+
+def list_sources() -> list[str]:
+    conn = get_connection()
+    rows = conn.execute("SELECT DISTINCT source FROM chunks ORDER BY source").fetchall()
+    conn.close()
+    return [r[0] for r in rows]
+
+
+def fetch_chunks_by_source(source: str) -> list[dict]:
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, source, content FROM chunks WHERE source = ? ORDER BY id", (source,)
+    ).fetchall()
+    conn.close()
+    return [{"id": r[0], "source": r[1], "content": r[2]} for r in rows]

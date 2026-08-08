@@ -1,0 +1,3 @@
+Foundry Local is Microsoft's on-device AI runtime. It lets developers run large language models directly on a user's computer without any cloud connection. Foundry Local automatically downloads and manages models, and it can use CPU, GPU, or NPU acceleration depending on what hardware is available.
+
+Foundry Local is useful for building offline applications, such as local document Q&A assistants, because it removes network dependency and keeps data on the user's device.
