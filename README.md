@@ -1,5 +1,7 @@
 # Local RAG Assistant
 
+*[Türkçe README](README.tr.md)*
+
 A fully offline document Q&A assistant. Upload `.txt` or `.pdf` files, index them,
 and ask questions — answers are grounded only in your documents, with source
 citations. No data leaves your machine.
@@ -45,9 +47,9 @@ database at ingestion time, and a query made against a mismatched index fails wi
 
 ```
 question -> too short/empty? -> fixed "don't know" answer (nothing else runs)
-         -> embed (Ollama) -> hybrid semantic+lexical search (SQLite) -> top-k chunks
+         -> embed (runtime) -> hybrid semantic+lexical search (SQLite) -> top-k chunks
          -> best score < threshold? -> fixed "don't know" answer (chat model never called)
-         -> else: prompt with context -> chat model (Ollama) -> quality check
+         -> else: prompt with context -> chat model (runtime) -> quality check
          -> passes? -> answer + sources   |   fails? -> extractive fallback answer
 ```
 
@@ -84,9 +86,11 @@ follow "only answer from context" on its own:
    hallucinate. The UI/CLI flag when this fallback was used.
 
 Retrieval itself is a **hybrid** of semantic (cosine similarity on embeddings)
-and lexical (keyword overlap) scoring, combined with configurable weights
-(`SEMANTIC_WEIGHT` / `LEXICAL_WEIGHT`), so exact keyword matches aren't missed
-by embedding search alone.
+and lexical (keyword overlap) scoring, so exact keyword matches aren't missed by
+embedding search alone. The lexical part is added as a bonus, never a penalty
+(`LEXICAL_BONUS_WEIGHT`): a question asked in a different language than the
+documents legitimately has near-zero keyword overlap, and must not be pushed down
+for it.
 
 ## Setup
 
@@ -221,5 +225,9 @@ of chunks.
   clearly contained the answer; `qwen2.5` follows the grounding instructions
   much more reliably and is the default, at the cost of speed (see
   Performance above).
+- **Small models drift between languages.** Answering a Turkish question,
+  `qwen2.5` occasionally slips a word of another language into the sentence. The
+  content and the citation stay correct, but the wording isn't always in one
+  language.
 - Re-indexing clears and rebuilds the entire `chunks` table — it's not
   incremental.
