@@ -3,12 +3,22 @@ whether each one was answered or correctly refused, plus response time.
 Writes a Markdown report to docs/test_report.md.
 """
 import time
-from pathlib import Path
 
+import db
+import provider
 from config import BASE_DIR
 from llm import answer_query
 
 REFUSAL_PHRASE = "couldn't find anything"
+
+# Questions that depend on a document that isn't part of the repo (it is uploaded
+# by the user at demo time). They only run when that document is actually indexed,
+# so a fresh checkout doesn't report false failures.
+# (question, should_be_answerable, required_source_keyword)
+OPTIONAL_TEST_CASES = [
+    ("How many credits is MATH142?", True, "MATH142"),
+    ("What textbook is used in the syllabus?", True, "MATH142"),
+]
 
 # (question, should_be_answerable)
 TEST_CASES = [
@@ -21,9 +31,6 @@ TEST_CASES = [
     # Answerable - sqlite_basics.txt
     ("What is SQLite used for in this project?", True),
     ("Does SQLite need a separate server?", True),
-    # Answerable - uploaded syllabus PDF (only present if user uploaded it)
-    ("How many credits is MATH142?", True),
-    ("What textbook is used in the syllabus?", True),
     # Unanswerable / off-topic
     ("Hello", False),
     ("What's the weather like today?", False),
@@ -42,11 +49,22 @@ TEST_CASES = [
 ]
 
 
+def active_test_cases() -> list[tuple[str, bool]]:
+    """Base cases plus any optional case whose source document is indexed."""
+    indexed = db.list_sources()
+    extra = [
+        (question, answerable)
+        for question, answerable, keyword in OPTIONAL_TEST_CASES
+        if any(keyword.lower() in source.lower() for source in indexed)
+    ]
+    return TEST_CASES + extra
+
+
 def run() -> None:
     rows = []
     correct = 0
 
-    for question, should_be_answerable in TEST_CASES:
+    for question, should_be_answerable in active_test_cases():
         start = time.time()
         try:
             result = answer_query(question if question else " ")
@@ -81,6 +99,8 @@ def run() -> None:
         "# RAG Assistant Test Report",
         "",
         f"**Result: {correct}/{total} test cases passed**",
+        "",
+        f"Model runtime: {provider.describe()}",
         "",
         "| Question | Expected | Actual | Pass | Time (s) | Answer preview |",
         "|---|---|---|---|---|---|",

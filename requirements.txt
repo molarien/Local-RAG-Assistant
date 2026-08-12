@@ -1,3 +1,5 @@
+# Default model runtime. For Microsoft Foundry Local instead, also install
+# requirements-foundry.txt and set RAG_PROVIDER=foundry (see README).
 ollama>=0.4.0
 streamlit>=1.38.0
 numpy>=1.26.0

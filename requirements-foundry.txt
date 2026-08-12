@@ -1,0 +1,5 @@
+# Extra packages for running this project on Microsoft Foundry Local instead of
+# Ollama (set RAG_PROVIDER=foundry). Install on top of requirements.txt, and
+# install Foundry Local itself first - see the README.
+foundry-local-sdk>=0.4.0
+openai>=1.50.0

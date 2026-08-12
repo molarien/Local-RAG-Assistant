@@ -1,10 +1,14 @@
 from pathlib import Path
 
-import ollama
 from pypdf import PdfReader
 
 import db
-from config import CHUNK_OVERLAP_CHARS, CHUNK_SIZE_CHARS, DOCUMENTS_DIR, EMBEDDING_MODEL
+import provider
+from config import CHUNK_OVERLAP_CHARS, CHUNK_SIZE_CHARS, DOCUMENTS_DIR
+
+# Key under which the embedding model identity is recorded in the database, so
+# retrieval can detect vectors produced by a different model - see provider.py.
+EMBEDDING_MODEL_KEY = "embedding_model"
 
 SUPPORTED_EXTENSIONS = (".txt", ".pdf")
 
@@ -95,32 +99,49 @@ def chunk_text(text: str, size: int = CHUNK_SIZE_CHARS, overlap: int = CHUNK_OVE
     return chunks
 
 
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Embed several texts in one call to the model runtime."""
+    if not texts:
+        return []
+    return provider.get_backend().embed(texts)
+
+
 def embed_text(text: str) -> list[float]:
-    response = ollama.embed(model=EMBEDDING_MODEL, input=text)
-    return response["embeddings"][0]
+    return embed_texts([text])[0]
 
 
 def ingest_documents(documents_dir: Path = DOCUMENTS_DIR) -> int:
     db.init_db()
-    db.clear_chunks()
 
     files = [
         f for f in sorted(documents_dir.iterdir())
         if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
     ]
 
-    total_chunks = 0
+    rows = []
     for file_path in files:
-        text = extract_text(file_path)
-        for chunk in chunk_text(text):
-            embedding = embed_text(chunk)
-            db.insert_chunk(source=file_path.name, content=chunk, embedding=embedding)
-            total_chunks += 1
+        chunks = chunk_text(extract_text(file_path))
+        # One embedding call per document rather than one per chunk - the round
+        # trips to the model runtime dominate ingestion time otherwise.
+        embeddings = embed_texts(chunks)
+        rows.extend(
+            (file_path.name, chunk, embedding)
+            for chunk, embedding in zip(chunks, embeddings)
+        )
 
-    return total_chunks
+    # Replace the old index only once every document embedded successfully. If
+    # the model runtime is unavailable, the previous index survives instead of
+    # being wiped and left empty.
+    db.clear_chunks()
+    db.insert_chunks(rows)
+    # Record which model produced these vectors; retrieval refuses to score
+    # against embeddings from a different model.
+    db.set_meta(EMBEDDING_MODEL_KEY, provider.embedding_model_id())
+    return len(rows)
 
 
 if __name__ == "__main__":
+    print(f"Using {provider.describe()}")
     count = ingest_documents()
     print(f"Ingested {count} chunks from {DOCUMENTS_DIR}")
     print(f"Total chunks in DB: {db.count_chunks()}")

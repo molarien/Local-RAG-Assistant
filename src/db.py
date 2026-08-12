@@ -21,8 +21,38 @@ def init_db() -> None:
         )
         """
     )
+    # Small key/value table for facts about the index itself - currently which
+    # embedding model produced the vectors, so a query using a different model
+    # (i.e. after switching runtime) can be rejected instead of silently
+    # comparing incompatible vectors.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
     conn.commit()
     conn.close()
+
+
+def set_meta(key: str, value: str) -> None:
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_meta(key: str) -> str | None:
+    conn = get_connection()
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    return row[0] if row else None
 
 
 def clear_chunks() -> None:
@@ -34,10 +64,18 @@ def clear_chunks() -> None:
 
 
 def insert_chunk(source: str, content: str, embedding: list[float]) -> None:
+    insert_chunks([(source, content, embedding)])
+
+
+def insert_chunks(rows: list[tuple[str, str, list[float]]]) -> None:
+    """Insert (source, content, embedding) rows in one transaction - ingestion
+    writes a whole document at a time, and a connection per chunk is wasteful."""
+    if not rows:
+        return
     conn = get_connection()
-    conn.execute(
+    conn.executemany(
         "INSERT INTO chunks (source, content, embedding) VALUES (?, ?, ?)",
-        (source, content, json.dumps(embedding)),
+        [(source, content, json.dumps(embedding)) for source, content, embedding in rows],
     )
     conn.commit()
     conn.close()

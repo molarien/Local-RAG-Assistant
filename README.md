@@ -6,25 +6,53 @@ citations. No data leaves your machine.
 
 Built as a local RAG (Retrieval-Augmented Generation) project: retrieve relevant
 chunks from a local SQLite store, augment the prompt with them, and generate an
-answer with a local LLM served by [Ollama](https://ollama.com).
+answer with a local LLM.
 
-> Originally planned around Microsoft Foundry Local, but Foundry Local's MSIX
-> installer was blocked by an org-managed MDM policy (sideloading disabled via
-> Group Policy) on the development machine. Ollama was already installed and
-> works the same way architecturally (local embedding model + local chat model),
-> so it replaced Foundry Local as the runtime. Everything else — SQLite storage,
-> chunking, retrieval, prompt design — follows the original plan.
+## Model runtime: Foundry Local or Ollama
+
+The pipeline never calls a model SDK directly — it goes through `src/provider.py`,
+which implements the two operations RAG needs (embed text, run a chat completion)
+against either runtime:
+
+| `RAG_PROVIDER` | Runtime | Chat model | Embedding model |
+|---|---|---|---|
+| `ollama` (default) | [Ollama](https://ollama.com) | `qwen2.5` | `bge-m3` |
+| `foundry` | [Microsoft Foundry Local](https://learn.microsoft.com/azure/ai-foundry/foundry-local/) | `phi-3.5-mini` | `qwen3-embedding-0.6b` |
+
+Foundry Local exposes an OpenAI-compatible API on a localhost endpoint, so its
+backend is a plain OpenAI SDK client pointed at the address the
+`FoundryLocalManager` reports — still fully offline, no cloud account. Model
+*aliases* rather than fixed files are used (`phi-3.5-mini`), because the Foundry
+SDK resolves an alias to the variant that fits the machine's hardware
+(CPU/GPU/NPU) and downloads it on first use.
+
+> **Why Ollama is the default here:** Foundry Local's MSIX installer is blocked by
+> an org-managed MDM policy (sideloading disabled via Group Policy) on the
+> development machine, so it could not be installed and the `foundry` backend
+> could not be run end-to-end on it. What *was* verified: the backend's
+> chat/embedding call code runs correctly against an OpenAI-compatible endpoint,
+> and the Foundry SDK's manager API (`get_model_info`/`download_model`/
+> `load_model`/`endpoint`/`api_key`) matches how it is used here. Untested on this
+> machine is only the service bootstrap itself. On a machine where Foundry Local
+> installs, `RAG_PROVIDER=foundry` is the only change needed.
+
+Switching runtime changes the embedding model, and vectors from two different
+embedding models are not comparable — so the embedding model is recorded in the
+database at ingestion time, and a query made against a mismatched index fails with
+"re-index the documents" instead of silently returning nonsense.
 
 ## Architecture
 
 ```
-question -> embed (Ollama) -> hybrid semantic+lexical search (SQLite) -> top-k chunks
+question -> too short/empty? -> fixed "don't know" answer (nothing else runs)
+         -> embed (Ollama) -> hybrid semantic+lexical search (SQLite) -> top-k chunks
          -> best score < threshold? -> fixed "don't know" answer (chat model never called)
          -> else: prompt with context -> chat model (Ollama) -> quality check
          -> passes? -> answer + sources   |   fails? -> extractive fallback answer
 ```
 
-- `src/config.py` — model names, chunk size/overlap, top-k, similarity threshold, hybrid rerank weights
+- `src/config.py` — runtime selection, model names, chunk size/overlap, top-k, similarity threshold, hybrid rerank weights
+- `src/provider.py` — model runtime abstraction (Foundry Local / Ollama); the only module that touches a model SDK
 - `src/db.py` — SQLite schema and queries (`chunks` table: id, source, content, embedding)
 - `src/ingest.py` — chunking (natural-boundary splitting + overlap), embedding, and storing documents
 - `src/retrieval.py` — hybrid retrieval: cosine similarity (semantic) + keyword overlap (lexical), reranked
@@ -36,9 +64,13 @@ question -> embed (Ollama) -> hybrid semantic+lexical search (SQLite) -> top-k c
 
 ### Anti-hallucination design
 
-Two independent safeguards, since a small local model can't be fully trusted to
+Three independent safeguards, since a small local model can't be fully trusted to
 follow "only answer from context" on its own:
 
+0. **Empty-question guard** (`MIN_QUESTION_CHARS` in `config.py`): a blank or
+   near-blank query carries no meaning, but its embedding still matches *some*
+   chunk best — so without this check the assistant would answer a question
+   nobody asked. Such input is refused before retrieval runs.
 1. **Similarity threshold gate** (`MIN_SIMILARITY` in `config.py`): if the best
    retrieved chunk scores below the threshold, the chat model is never called —
    a fixed refusal is returned directly. This is also why off-topic questions
@@ -58,16 +90,37 @@ by embedding search alone.
 
 ## Setup
 
-1. Install [Ollama](https://ollama.com) and pull the models used by this project:
-   ```bash
-   ollama pull qwen2.5
-   ollama pull bge-m3
-   ```
-2. Create a virtual environment and install dependencies:
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\pip.exe install -r requirements.txt
-   ```
+Create a virtual environment and install the shared dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+```
+
+Then set up one of the two runtimes.
+
+### Option A — Ollama (default)
+
+Install [Ollama](https://ollama.com) and pull the models:
+
+```bash
+ollama pull qwen2.5
+ollama pull bge-m3
+```
+
+### Option B — Microsoft Foundry Local
+
+Install Foundry Local (`winget install Microsoft.FoundryLocal` on Windows,
+`brew install microsoft/foundrylocal/foundrylocal` on macOS), then:
+
+```powershell
+.\.venv\Scripts\pip.exe install -r requirements-foundry.txt
+$env:RAG_PROVIDER = "foundry"
+```
+
+The models are downloaded automatically on first run. After switching runtime,
+re-index the documents once (`python src\ingest.py`), since the two runtimes use
+different embedding models.
 
 ## Running
 
@@ -98,16 +151,25 @@ To (re)ingest documents without starting either UI:
 .\.venv\Scripts\python.exe src\ingest.py
 ```
 
+Ingestion embeds a whole document per call and writes it in one transaction, and
+it only clears the previous index once every document has embedded successfully —
+a runtime failure mid-run leaves the existing index intact rather than empty.
+
 ## Testing
 
 ```powershell
 .\.venv\Scripts\python.exe src\test_qa.py
 ```
 
-Runs a fixed set of answerable and unanswerable questions and writes a pass/fail
-report to `docs/test_report.md`. Current result: 14/14. Off-topic and empty
-queries now resolve in under a second, since the similarity threshold gate skips
-the chat model entirely for them instead of relying on it to refuse correctly.
+Runs a fixed set of answerable and unanswerable questions (including cross-lingual
+ones: Turkish questions against English documents) and writes a pass/fail report to
+`docs/test_report.md`. Current result: 16/16 on the three documents shipped in
+`documents/`. Two extra cases about an uploaded syllabus PDF run automatically only
+when that PDF is indexed, so a fresh checkout doesn't report false failures.
+
+Off-topic queries resolve in under a second and empty ones instantly, since the
+question-length check and the similarity threshold gate skip both the embedding and
+the chat model entirely instead of relying on the model to refuse correctly.
 
 ## Performance
 
@@ -126,8 +188,8 @@ was noticeably less reliable in testing — it refused to answer some questions
 that were clearly covered in the context, in both English and Turkish. `qwen2.5`
 was kept as the default because correctness matters more than speed here; if
 your GPU has more VRAM (8 GB+), both models fitting simultaneously would give
-you qwen2.5's accuracy at phi3's speed. `CHAT_MODEL` in `src/config.py` can be
-changed to try other models.
+you qwen2.5's accuracy at phi3's speed. `OLLAMA_CHAT_MODEL` in `src/config.py`
+can be changed to try other models.
 
 `fetch_all_chunks()` loads every embedding into memory for similarity scoring
 on each query — fine at this document-collection scale, but would need a real

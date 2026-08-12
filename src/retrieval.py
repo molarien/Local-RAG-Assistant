@@ -3,8 +3,9 @@ import re
 import numpy as np
 
 import db
+import provider
 from config import LEXICAL_BONUS_WEIGHT, TOP_K
-from ingest import embed_text
+from ingest import EMBEDDING_MODEL_KEY, embed_text
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
@@ -32,7 +33,24 @@ def lexical_score(query: str, text: str) -> float:
     return min(1.0, overlap_ratio + phrase_bonus)
 
 
+def check_embedding_model_matches() -> None:
+    """Vectors from two different embedding models are not comparable (different
+    dimensions, different vector space), so scoring a query against a database
+    built by another model would produce nonsense - or a shape error. Fail with
+    an instruction instead."""
+    indexed_with = db.get_meta(EMBEDDING_MODEL_KEY)
+    current = provider.embedding_model_id()
+    if indexed_with and indexed_with != current:
+        raise RuntimeError(
+            f"The knowledge base was indexed with '{indexed_with}' but this run uses "
+            f"'{current}'. Re-index the documents (Re-index documents in the web UI, "
+            "or: python src/ingest.py) before asking questions."
+        )
+
+
 def get_top_chunks(query: str, top_k: int = TOP_K) -> list[dict]:
+    check_embedding_model_matches()
+
     query_embedding = embed_text(query)
     chunks = db.fetch_all_chunks()
 

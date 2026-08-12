@@ -1,13 +1,14 @@
 import streamlit as st
 
 import db
+import provider
 from config import DOCUMENTS_DIR
 from ingest import ingest_documents
 from llm import answer_query, summarize_document
 
-st.set_page_config(page_title="Local RAG Assistant", page_icon="")
+st.set_page_config(page_title="Local RAG Assistant", page_icon="📚")
 st.title("Local RAG Assistant")
-st.caption("Runs fully offline via Ollama — no data leaves your machine.")
+st.caption(f"Runs fully offline via {provider.describe()} — no data leaves your machine.")
 
 db.init_db()
 
@@ -76,8 +77,8 @@ if question:
                 used_fallback = result.get("used_fallback", False)
         except Exception as e:
             answer = (
-                f"Something went wrong talking to Ollama: {e}\n\n"
-                "Make sure the Ollama app is running in the background."
+                f"Something went wrong talking to the model runtime "
+                f"({provider.describe()}): {e}\n\n{provider.failure_hint()}"
             )
             sources = []
             used_fallback = False

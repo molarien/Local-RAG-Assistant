@@ -1,8 +1,7 @@
-import ollama
-
 import db
+import provider
 import qc
-from config import CHAT_MODEL, MIN_SIMILARITY
+from config import MIN_QUESTION_CHARS, MIN_SIMILARITY, TOP_K
 from retrieval import get_top_chunks
 
 SUMMARIZE_SYSTEM_PROMPT = (
@@ -35,7 +34,13 @@ def build_context(chunks: list[dict]) -> str:
     return "\n\n---\n\n".join(parts)
 
 
-def answer_query(question: str, top_k: int = 3) -> dict:
+def answer_query(question: str, top_k: int = TOP_K) -> dict:
+    # An empty or near-empty query carries no signal: its embedding still matches
+    # *something*, so without this guard the assistant would confidently answer a
+    # question nobody asked. Refuse before touching retrieval or the model.
+    if len(question.strip()) < MIN_QUESTION_CHARS:
+        return {"answer": NO_MATCH_ANSWER, "sources": [], "used_fallback": False}
+
     chunks = get_top_chunks(question, top_k=top_k)
 
     if not chunks:
@@ -58,14 +63,7 @@ def answer_query(question: str, top_k: int = 3) -> dict:
 
     user_prompt = f"Context:\n{context}\n\nQuestion: {question}"
 
-    response = ollama.chat(
-        model=CHAT_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    answer = response["message"]["content"]
+    answer = provider.get_backend().chat(SYSTEM_PROMPT, user_prompt)
 
     valid_sources = {c["source"] for c in chunks}
     used_fallback = False
@@ -83,14 +81,7 @@ def summarize_document(source: str) -> str:
 
     full_text = "\n\n".join(c["content"] for c in chunks)
 
-    response = ollama.chat(
-        model=CHAT_MODEL,
-        messages=[
-            {"role": "system", "content": SUMMARIZE_SYSTEM_PROMPT},
-            {"role": "user", "content": full_text},
-        ],
-    )
-    return response["message"]["content"]
+    return provider.get_backend().chat(SUMMARIZE_SYSTEM_PROMPT, full_text)
 
 
 if __name__ == "__main__":
